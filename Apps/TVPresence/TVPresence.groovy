@@ -12,10 +12,14 @@
  *
  *  1.0.0 - 2026-11-14 - first version. Built for the office Samsung Frame (driver
  *          "Samsung TV Remote" on C7 Other, used on the main hub over Hub Mesh).
+ *  1.1.0 - 2026-11-29 - optional "who must be home": the TV is turned on only while the chosen
+ *          presence sensors say present (any or all of them), and - an option - it is turned on
+ *          when they come home if the room is already occupied. Turning off is not affected.
+ *          Nobody chosen = exactly as 1.0.0.
  */
 import groovy.transform.Field
 
-@Field static final String APP_VERSION = "1.0.0"
+@Field static final String APP_VERSION = "1.1.0"
 
 definition(
     name: "TV Presence",
@@ -73,6 +77,14 @@ Map mainPage() {
             input "homeAfterOn", "bool", defaultValue: false, required: false, submitOnChange: true,
                 title: "Send the TV's Home command once it reports on (only if the TV device has one)"
         }
+        section("Who must be home - only for turning the TV on (nobody chosen = no such rule)") {
+            input "homePeople", "capability.presenceSensor", title: "Turn the TV on only while these are present",
+                multiple: true, required: false, submitOnChange: true
+            input "homeRule", "enum", title: "How many of them must be present", options: ["any": "Any one of them", "all": "All of them"],
+                defaultValue: "any", required: false, submitOnChange: true, width: 4
+            input "onWhenTheyArrive", "bool", defaultValue: true, required: false, submitOnChange: true,
+                title: "When they come home and the room is already occupied, turn the TV on then"
+        }
         section("Turning the TV off") {
             input "turnOffEnabled", "bool", title: "Turn the TV off when the stay time runs out", defaultValue: true,
                 required: false, submitOnChange: true
@@ -112,6 +124,7 @@ void initialize() {
     if (motionSensors) subscribe(motionSensors, "motion", "motionHandler")
     if (tv) subscribe(tv, "switch", "tvHandler")
     if (pauseSwitch) subscribe(pauseSwitch, "switch", "pauseHandler")
+    if (homePeople) subscribe(homePeople, "presence", "presenceHandler")
     subscribe(location, "mode", "modeHandler")
     if (boolSetting("debugLog", false)) runIn(1800, "debugOff")
     // pick the room state back up: a stay timer that was running is restarted from where it was
@@ -172,6 +185,15 @@ void pauseHandler(evt) {
     refreshLabel()
 }
 
+void presenceHandler(evt) {
+    logDebug "presence ${evt.value} on ${evt.displayName}"
+    // coming home with someone already in the room: that arrival is the one that turns the TV on
+    if (evt.value == "present" && homeOk() && boolSetting("onWhenTheyArrive", true) && state.occupied) {
+        requestOn("${evt.displayName} came home and the room is occupied")
+    }
+    refreshLabel()
+}
+
 void modeHandler(evt) {
     logDebug "mode is now ${evt.value}"
     // a stay timer that is running takes the new mode's stay time, counted from when motion stopped
@@ -210,6 +232,7 @@ void requestOn(String why) {
     if (!boolSetting("turnOnEnabled", true)) { note("on skipped (${why}): turning on is disabled"); return }
     if (paused()) { note("on skipped (${why}): paused by ${pauseSwitch.displayName}"); return }
     if (!onAllowedInMode()) { note("on skipped (${why}): mode ${location.currentMode?.name} is not an on-mode"); return }
+    if (!homeOk()) { note("on skipped (${why}): ${homeText()}"); return }
     if (state.pendingOn) return
     long gapMs = intSetting("minOffGapSec", 90) * 1000L
     Long offAt = state.tvOffAt as Long
@@ -234,7 +257,7 @@ void requestOn(String why) {
 
 void doOn() {
     if (!state.pendingOn || !tv) return
-    if (!state.occupied || paused() || !onAllowedInMode()) {
+    if (!state.occupied || paused() || !onAllowedInMode() || !homeOk()) {
         state.pendingOn = false
         note("on cancelled: the room no longer qualifies")
         refreshLabel()
@@ -299,6 +322,19 @@ boolean onAllowedInMode() {
     return ids.contains(location.currentMode?.id?.toString())
 }
 
+// "who must be home": true when nobody is chosen, else any / all of the chosen sensors say present
+boolean homeOk() {
+    if (!homePeople) return true
+    List<Boolean> here = homePeople.collect { it.currentValue("presence") == "present" }
+    return ((homeRule ?: "any") == "all") ? here.every { it } : here.any { it }
+}
+
+String homeText() {
+    if (!homePeople) return "no home rule"
+    String who = homePeople.collect { "${it.displayName} ${it.currentValue('presence') ?: 'unknown'}" }.join(", ")
+    return "${homeOk() ? 'home' : 'not home'} (${who})"
+}
+
 BigDecimal stayMinutes() {
     def v = settings["stay_${location.currentMode?.id}"]
     if (v == null || v.toString() == "") v = settings["defaultStay"]
@@ -336,7 +372,8 @@ String statusText() {
     String t = tv.currentValue("switch") ?: "unknown"
     String p = paused() ? " - PAUSED" : ""
     String last = state.lastNote ?: "nothing yet"
-    return "Room: <b>${room}</b>. TV reports: <b>${t}</b>${p}. Mode: ${location.currentMode?.name}, stay ${stayMinutes()} min.<br>Last action: ${last}"
+    String h = homePeople ? "<br>Who must be home: <b>${homeText()}</b>" : ""
+    return "Room: <b>${room}</b>. TV reports: <b>${t}</b>${p}. Mode: ${location.currentMode?.name}, stay ${stayMinutes()} min.${h}<br>Last action: ${last}"
 }
 
 void note(String msg) {
