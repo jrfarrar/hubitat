@@ -4,6 +4,9 @@
  *	Author: J.R. Farrar
  * 
  * V1.0 2020-07-02
+ * V1.1 2026-12-01 Ignore the place name while the device says it has departed that place. The OwnTracks
+ *                  driver (lpakula 1.9.4) replays a held 'leave' about 90 s after a departure and sets
+ *                  location back to the region name, which turned the switch on again for ~18 s.
  * 
  */
 
@@ -81,15 +84,32 @@ def subscribeToEvents() {
 
 def whoLocation(evt){
     debuglog "Location received: " + evt.value
-    if (evt.value != state.prevLocation) {
-        state.prevLocation = evt.value
-        if (evt.value == where) {
+    evaluate(evt.value)
+    // the place name can arrive a moment before the device's arrived/departed fields - look again shortly
+    if (evt.value == where) runIn(10, "recheck")
+}
+
+def recheck() {
+    evaluate(who.currentValue("location"))
+}
+
+def evaluate(loc) {
+    // a device that reports transitions (OwnTracks) and says it has departed this place is not here,
+    // whatever its location says; devices without those attributes behave as before
+    boolean departedHere = (who.currentValue("transitionDirection") == "departed") && (who.currentValue("transitionRegion") == where)
+    if (loc == where && departedHere) {
+        infolog "Ignoring location '${loc}' - ${who} has departed ${where}"
+        loc = "departed ${where}"
+    }
+    if (loc != state.prevLocation) {
+        state.prevLocation = loc
+        if (loc == where) {
             if ( arrivedSwitch.latestValue( "switch" ) != "on" ) {
                 arrivedSwitch.on()
                 infolog "${who} arrived at ${where}"
                 app.updateLabel("$thisName <span style=\"color:green;\">(TRUE)</span>")
             } else {
-                debuglog "MATCH - Location: " + evt.value
+                debuglog "MATCH - Location: " + loc
             }
         } else {
             if ( arrivedSwitch.latestValue( "switch" ) != "off" ) {
@@ -97,7 +117,7 @@ def whoLocation(evt){
                 infolog "${who} left ${where}"
                 app.updateLabel("$thisName <span style=\"color:#FF0000;\">(FALSE)</span>")
             } else {
-                debuglog "NO MATCH - Location: " + evt.value
+                debuglog "NO MATCH - Location: " + loc
             }
         }
     }
