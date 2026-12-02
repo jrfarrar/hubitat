@@ -7,6 +7,8 @@
  * V1.1 2026-12-01 Ignore the place name while the device says it has departed that place. The OwnTracks
  *                  driver (lpakula 1.9.4) replays a held 'leave' about 90 s after a departure and sets
  *                  location back to the region name, which turned the switch on again for ~18 s.
+ * V1.1.1 2026-12-02 Rename evaluate() to checkLocation(): the name called Groovy's built-in Script.evaluate,
+ *                  which the hub refuses, so v1.1 threw on every location event and did nothing.
  * 
  */
 
@@ -84,16 +86,17 @@ def subscribeToEvents() {
 
 def whoLocation(evt){
     debuglog "Location received: " + evt.value
-    evaluate(evt.value)
+    checkLocation(evt.value)
     // the place name can arrive a moment before the device's arrived/departed fields - look again shortly
     if (evt.value == where) runIn(10, "recheck")
 }
 
 def recheck() {
-    evaluate(who.currentValue("location"))
+    checkLocation(who.currentValue("location"))
 }
 
-def evaluate(loc) {
+// not named evaluate(): that is Groovy's Script.evaluate, which the hub blocks (v1.1 failed on every event)
+def checkLocation(loc) {
     // a device that reports transitions (OwnTracks) and says it has departed this place is not here,
     // whatever its location says; devices without those attributes behave as before
     boolean departedHere = (who.currentValue("transitionDirection") == "departed") && (who.currentValue("transitionRegion") == where)
